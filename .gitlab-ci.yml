@@ -45,6 +45,8 @@ build:
     - deployment
   rules:
     - if: $CI_COMMIT_TAG
+  variables:
+    GIT_DEPTH: "0" # git for-each-ref needs the full history, not a shallow clone
   script:
     - *ensure-go
     - export VERSION="${CI_COMMIT_TAG#v}"
@@ -65,14 +67,44 @@ build:
     - export OWNMEMORY_PLUGIN_SIGNING_KEY="$OWNMEMORY_PLUGIN_SIGNING_KEY_LIVE"
     - ./signplugin schemaorgplugin-bin "schemaorgplugin-linux-amd64-${VERSION}.pkg"
     - ./signplugin schemaorgplugin-bin.exe "schemaorgplugin-windows-amd64-${VERSION}.pkg"
+    # Release notes come from the tag annotation (git tag -a), always
+    # English - same convention as ownmemory core's own version.json.
+    - RELEASE_NOTES="$(git for-each-ref --format='%(contents)' "refs/tags/${CI_COMMIT_TAG}")"
+    - RELEASE_DATE="$(git for-each-ref --format='%(creatordate:short)' "refs/tags/${CI_COMMIT_TAG}")"
+    # minCoreVersion is left out until the compat-check proto field this
+    # depends on actually exists (see memory/project_plugin_separate_repos_decision.md) -
+    # not a real value to put here yet.
     - |
-      curl --fail --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
-        --upload-file "schemaorgplugin-linux-amd64-${VERSION}.pkg" \
-        "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/schemaorgplugin/${VERSION}/schemaorgplugin-linux-amd64-${VERSION}.pkg"
+      VERSION="$VERSION" RELEASE_DATE="$RELEASE_DATE" RELEASE_NOTES="$RELEASE_NOTES" python3 -c "
+      import json, os
+      with open('plugin.json') as f:
+          description = json.load(f)['description']
+      payload = {
+          'plugin': 'schemaorgplugin',
+          'version': os.environ['VERSION'],
+          'description': description,
+          'releaseDate': os.environ['RELEASE_DATE'],
+          'releaseNotes': os.environ['RELEASE_NOTES'],
+          'linux': f\"schemaorgplugin-linux-amd64-{os.environ['VERSION']}.pkg\",
+          'windows': f\"schemaorgplugin-windows-amd64-{os.environ['VERSION']}.pkg\",
+      }
+      print(json.dumps(payload, ensure_ascii=False))
+      " > schemaorgplugin-latest.json
+    # Also published under a fixed "latest" package version - Core's own
+    # .deploy-website job doesn't know this plugin's version (it versions
+    # independently), so it fetches "latest" instead of a specific tag.
     - |
-      curl --fail --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
-        --upload-file "schemaorgplugin-windows-amd64-${VERSION}.pkg" \
-        "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/schemaorgplugin/${VERSION}/schemaorgplugin-windows-amd64-${VERSION}.pkg"
+      for VER in "${VERSION}" latest; do
+        curl --fail --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+          --upload-file "schemaorgplugin-linux-amd64-${VERSION}.pkg" \
+          "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/schemaorgplugin/${VER}/schemaorgplugin-linux-amd64-${VERSION}.pkg"
+        curl --fail --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+          --upload-file "schemaorgplugin-windows-amd64-${VERSION}.pkg" \
+          "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/schemaorgplugin/${VER}/schemaorgplugin-windows-amd64-${VERSION}.pkg"
+        curl --fail --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+          --upload-file "schemaorgplugin-latest.json" \
+          "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/schemaorgplugin/${VER}/schemaorgplugin-latest.json"
+      done
   artifacts:
     paths:
       - "*.pkg"
