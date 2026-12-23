@@ -1,0 +1,31 @@
+# Same shell-executor runner as ownmemory's own pipeline (gitlab-fim
+# container) - mirrors its .ensure-go/GOPRIVATE/job-token-auth pattern
+# so this repo can fetch gitlab.fimserver.com/ownmemory-sdk/sdk, a
+# private module in a different GitLab project.
+stages:
+  - test
+
+variables:
+  GOPRIVATE: "gitlab.fimserver.com/*"
+
+test:
+  stage: test
+  tags:
+    - deployment
+  script:
+    - |
+      which go >/dev/null 2>&1 || {
+        GOVERSION=$(awk '/^go /{print $2}' go.mod)
+        wget -q -O /tmp/go.tar.gz "https://go.dev/dl/go${GOVERSION}.linux-amd64.tar.gz"
+        sudo tar -C /usr/local -xzf /tmp/go.tar.gz
+        sudo ln -sf /usr/local/go/bin/go /usr/local/bin/go
+        sudo ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
+        rm -f /tmp/go.tar.gz
+      }
+    # Lets go build/go mod clone gitlab.fimserver.com/ownmemory-sdk/sdk
+    # using this job's own token - needs that project's Settings > CI/CD >
+    # Token Access to allow this project (already done, 2026-12-23).
+    - git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.fimserver.com/".insteadOf "https://gitlab.fimserver.com/"
+    - go vet ./...
+    - go build ./...
+    - go test ./...
