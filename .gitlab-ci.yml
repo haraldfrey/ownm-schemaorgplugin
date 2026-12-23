@@ -4,28 +4,76 @@
 # private module in a different GitLab project.
 stages:
   - test
+  - build
 
 variables:
   GOPRIVATE: "gitlab.fimserver.com/*"
+
+.ensure-go: &ensure-go
+  - |
+    which go >/dev/null 2>&1 || {
+      GOVERSION=$(awk '/^go /{print $2}' go.mod)
+      wget -q -O /tmp/go.tar.gz "https://go.dev/dl/go${GOVERSION}.linux-amd64.tar.gz"
+      sudo tar -C /usr/local -xzf /tmp/go.tar.gz
+      sudo ln -sf /usr/local/go/bin/go /usr/local/bin/go
+      sudo ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
+      rm -f /tmp/go.tar.gz
+    }
+  # Lets go build/go mod clone gitlab.fimserver.com/ownmemory-sdk/sdk
+  # using this job's own token - needs that project's Settings > CI/CD >
+  # Token Access to allow this project (already done, 2026-12-23).
+  - git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.fimserver.com/".insteadOf "https://gitlab.fimserver.com/"
 
 test:
   stage: test
   tags:
     - deployment
   script:
-    - |
-      which go >/dev/null 2>&1 || {
-        GOVERSION=$(awk '/^go /{print $2}' go.mod)
-        wget -q -O /tmp/go.tar.gz "https://go.dev/dl/go${GOVERSION}.linux-amd64.tar.gz"
-        sudo tar -C /usr/local -xzf /tmp/go.tar.gz
-        sudo ln -sf /usr/local/go/bin/go /usr/local/bin/go
-        sudo ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
-        rm -f /tmp/go.tar.gz
-      }
-    # Lets go build/go mod clone gitlab.fimserver.com/ownmemory-sdk/sdk
-    # using this job's own token - needs that project's Settings > CI/CD >
-    # Token Access to allow this project (already done, 2026-12-23).
-    - git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.fimserver.com/".insteadOf "https://gitlab.fimserver.com/"
+    - *ensure-go
     - go vet ./...
     - go build ./...
     - go test ./...
+
+# Builds linux/amd64 and windows/amd64 on every version tag, signs both
+# with the prebuilt signplugin tool (downloaded cross-project from Core's
+# own package registry - signplugin can't be `go run` here since it
+# imports Core's internal/pluginhost), then uploads the signed .pkg files
+# to this project's own Generic Package Registry.
+build:
+  stage: build
+  tags:
+    - deployment
+  rules:
+    - if: $CI_COMMIT_TAG
+  script:
+    - *ensure-go
+    - export VERSION="${CI_COMMIT_TAG#v}"
+    - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o schemaorgplugin-bin .
+    - CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o schemaorgplugin-bin.exe .
+    # Needs ki-tools/ownmemory's Settings > CI/CD > Token Access to allow
+    # this project (ownmemory-plugins/schemaorgplugin) - separate from the
+    # SDK project's allowlist, not yet set up as of 2026-12-23.
+    - |
+      curl --fail --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+        --output signplugin \
+        "${CI_API_V4_URL}/projects/ki-tools%2Fownmemory/packages/generic/ownmemory/latest/signplugin-linux-amd64"
+    - chmod +x signplugin
+    # Needs OWNMEMORY_PLUGIN_SIGNING_KEY_LIVE as a Masked+Protected CI/CD
+    # variable in this project - same key value as in ki-tools/ownmemory,
+    # not yet provisioned here as of 2026-12-23 (security-relevant secret
+    # distribution, deliberately left for Harald to set up).
+    - export OWNMEMORY_PLUGIN_SIGNING_KEY="$OWNMEMORY_PLUGIN_SIGNING_KEY_LIVE"
+    - ./signplugin schemaorgplugin-bin "schemaorgplugin-linux-amd64-${VERSION}.pkg"
+    - ./signplugin schemaorgplugin-bin.exe "schemaorgplugin-windows-amd64-${VERSION}.pkg"
+    - |
+      curl --fail --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+        --upload-file "schemaorgplugin-linux-amd64-${VERSION}.pkg" \
+        "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/schemaorgplugin/${VERSION}/schemaorgplugin-linux-amd64-${VERSION}.pkg"
+    - |
+      curl --fail --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+        --upload-file "schemaorgplugin-windows-amd64-${VERSION}.pkg" \
+        "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/schemaorgplugin/${VERSION}/schemaorgplugin-windows-amd64-${VERSION}.pkg"
+  artifacts:
+    paths:
+      - "*.pkg"
+    expire_in: 90 days
