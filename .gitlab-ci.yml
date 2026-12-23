@@ -109,3 +109,70 @@ build:
     paths:
       - "*.pkg"
     expire_in: 90 days
+
+# Same OwnMemory self-reporting pattern as ownmemory core's own
+# .gitlab-ci.yml (see memory/project_roadmap.md there for the background) -
+# needs OWNMEMORY_CI_TOKEN and GITLAB_API_TOKEN as CI/CD variables in this
+# project too, not yet provisioned here as of 2026-12-23.
+notify-ownmemory-success:
+  stage: .post
+  tags:
+    - deployment
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: on_success
+  script:
+    - |
+      curl -sS --fail -X POST "https://ownmemory.cms-engineers.de/api/write" \
+        -H "Authorization: Bearer ${OWNMEMORY_CI_TOKEN}" \
+        -H "Content-Type: application/json" \
+        -d "{\"content\":\"OwnMemory CI-Pipeline (schemaorgplugin) erfolgreich - Ref ${CI_COMMIT_REF_NAME}, Commit ${CI_COMMIT_SHORT_SHA}. Pipeline: ${CI_PIPELINE_URL}\",\"type\":\"fact\",\"scope\":\"ownmemory-shared\",\"tags\":[\"ci\",\"pipeline-success\"]}"
+
+notify-ownmemory-failure:
+  stage: .post
+  tags:
+    - deployment
+  rules:
+    - when: always
+  script:
+    - |
+      FAILED_JOBS_JSON=$(curl -sS --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+        "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/pipelines/${CI_PIPELINE_ID}/jobs?scope=failed")
+      TRIMMED_RESPONSE=$(printf '%s' "$FAILED_JOBS_JSON" | tr -d '[:space:]')
+      if [ "$TRIMMED_RESPONSE" = "[]" ]; then
+        echo "Kein fehlgeschlagener Job in dieser Pipeline gefunden - nichts an OwnMemory zu melden."
+        exit 0
+      fi
+      FAILED_JOB_ID=$(printf '%s' "$FAILED_JOBS_JSON" | grep -oP '"id":\s*\K[0-9]+' | head -1)
+      FAILED_JOB_NAME=$(printf '%s' "$FAILED_JOBS_JSON" | grep -oP '"name":\s*"\K[^"]+' | head -1)
+    - |
+      if [ -n "$FAILED_JOB_ID" ]; then
+        TRACE_RESPONSE=$(curl -sS --header "PRIVATE-TOKEN: ${GITLAB_API_TOKEN}" \
+          -w '\n%{http_code}' \
+          "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/jobs/${FAILED_JOB_ID}/trace")
+        TRACE_HTTP_STATUS=$(printf '%s' "$TRACE_RESPONSE" | tail -n1)
+        if [ "$TRACE_HTTP_STATUS" = "200" ]; then
+          JOB_TRACE=$(printf '%s' "$TRACE_RESPONSE" | sed '$d' \
+            | sed -r 's/\x1b\[[0-9;]*[a-zA-Z]//g' | tr '\t\r' '  ' | tr -d '\000-\010\013-\037\177' | tail -c 3000)
+        else
+          JOB_TRACE="(Trace-Abruf selbst fehlgeschlagen, HTTP ${TRACE_HTTP_STATUS} - GITLAB_API_TOKEN pruefen (Schutz/Scope/Gueltigkeit), Job-Log manuell in GitLab ansehen)"
+        fi
+      else
+        FAILED_JOB_NAME="unbekannt"
+        JOB_TRACE="(fehlgeschlagener Job konnte über die GitLab-API nicht sicher ermittelt werden - manuell im GitLab-Job-Log nachsehen)"
+      fi
+    - |
+      MESSAGE="OwnMemory CI-Pipeline (schemaorgplugin): Job fehlgeschlagen - Ref ${CI_COMMIT_REF_NAME}, Commit ${CI_COMMIT_SHORT_SHA}
+
+      Fehlgeschlagener Job: ${FAILED_JOB_NAME}
+      Log-Ausschnitt (ggf. gekuerzt):
+      ${JOB_TRACE}
+
+      Pipeline: ${CI_PIPELINE_URL}"
+    - |
+      ESCAPED_MESSAGE=$(printf '%s' "$MESSAGE" | sed 's/\\/\\\\/g; s/"/\\"/g' | sed ':a;N;$!ba;s/\n/\\n/g')
+    - |
+      curl -sS --fail -X POST "https://ownmemory.cms-engineers.de/api/write" \
+        -H "Authorization: Bearer ${OWNMEMORY_CI_TOKEN}" \
+        -H "Content-Type: application/json" \
+        -d "{\"content\":\"${ESCAPED_MESSAGE}\",\"type\":\"fact\",\"scope\":\"ownmemory-shared\",\"tags\":[\"ci\",\"pipeline-failure\"]}"
