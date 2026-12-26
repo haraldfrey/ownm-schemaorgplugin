@@ -4,7 +4,7 @@ go 1.26.5
 
 require (
 	github.com/google/uuid v1.6.0
-	gitlab.fimserver.com/ownmemory-sdk/sdk v0.1.0
+	gitlab.fimserver.com/ownmemory-sdk/sdk v0.1.2
 	golang.org/x/net v0.65.0
 	modernc.org/sqlite v1.58.0
 )
