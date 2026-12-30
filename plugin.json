@@ -3,10 +3,11 @@
   "costType": "free",
   "author": "Frey Imedien",
   "license": "MIT",
-  "githubUrl": "",
+  "githubUrl": "https://github.com/haraldfrey/ownm-schemaorgplugin",
   "price": "",
   "documentationUrl": "",
   "supportUrl": "",
   "category": "",
-  "icon": ""
+  "icon": "",
+  "requiredLicenseModules": ["jobs"]
 }

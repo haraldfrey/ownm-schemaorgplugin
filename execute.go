@@ -9,11 +9,9 @@ import (
 	pluginsdk "gitlab.fimserver.com/ownmemory-sdk/sdk"
 )
 
-// listPayload/listRow/detailPayload/detailField mirror the JSON shapes
-// pluginsdk.Block documents for "list"/"checklist" and "detail" -
-// this plugin builds them by hand (no shared helper package exists
-// between the host and a plugin process) rather than depending on an
-// internal/admin type it has no business importing.
+// listPayload/listRow/detailPayload/detailField mirror pluginsdk.Block's
+// documented "list"/"checklist"/"detail" JSON shapes - built by hand,
+// no shared helper type across the host/plugin process boundary.
 type listPayload struct {
 	Columns []string         `json:"columns"`
 	Rows    []listPayloadRow `json:"rows"`
@@ -91,7 +89,7 @@ type addDomainRequest struct {
 	Scope            string `json:"scope"`
 	AIProfileID      string `json:"ai_profile_id"`
 	FirmenwissenText string `json:"firmenwissen_text"`
-	ReadFromScope    string `json:"read_from_scope"` // "true"/"false", see extensionpages.go's bool-param handling
+	ReadFromScope    string `json:"read_from_scope"` // "true"/"false" - the host sends bool params as strings
 	SitemapURL       string `json:"sitemap_url"`
 	ManualURLs       string `json:"manual_urls"`
 	AutoApprovePages string `json:"auto_approve_pages"`
@@ -150,9 +148,7 @@ func (plugin *schemaOrgPlugin) executeUpdateDomain(ctx context.Context, payloadJ
 }
 
 // executeDeleteDomain is the "list" block's inline per-row Delete button
-// (pluginsdk.Block.DeleteAction) - payload is always just {"id": ...},
-// the same shape renderDataBlock already sends a "detail"/"checklist"
-// block for its row context.
+// (pluginsdk.Block.DeleteAction) - payload is always just {"id": ...}.
 func (plugin *schemaOrgPlugin) executeDeleteDomain(ctx context.Context, payloadJSON string) (string, error) {
 	var req idRequest
 	if err := json.Unmarshal([]byte(payloadJSON), &req); err != nil {
@@ -232,10 +228,9 @@ func (plugin *schemaOrgPlugin) executeListPages(ctx context.Context) (string, er
 				jsonld += "\n\nValidation warnings:\n" + page.ValidationWarnings
 			}
 			payload.Rows = append(payload.Rows, listPayloadRow{
-				// No ID: this page has no "detail" block for a row-0
-				// drill-down link to point at, unlike crawl-log's list -
-				// the modal/link columns below (keyed by loop index, not
-				// ID) are this list's only per-row actions.
+				// No ID: unlike crawl-log's list, this page has no "detail"
+				// block to drill into - the modal/link columns below are
+				// its only per-row actions.
 				Cells: []string{page.URL, d.Name, lastCrawled, status},
 				Fields: map[string]string{
 					"url": page.URL, "jsonld": jsonld,
@@ -294,9 +289,8 @@ type getSchemaRequest struct {
 }
 
 // executeGetSchema is the only PubliclyCallableActions entry - scope is
-// already resolved by the host from the caller's bearer token (see
-// apiextensions.go's handleAPIExtensionCall), so it alone picks the
-// domain; an external caller never gets to specify one directly.
+// already resolved by the host from the caller's bearer token, which
+// alone picks the domain; an external caller can't specify one directly.
 func (plugin *schemaOrgPlugin) executeGetSchema(ctx context.Context, scope, payloadJSON string) (string, error) {
 	var req getSchemaRequest
 	if err := json.Unmarshal([]byte(payloadJSON), &req); err != nil {
@@ -319,11 +313,9 @@ func (plugin *schemaOrgPlugin) executeGetSchema(ctx context.Context, scope, payl
 	if !found || page.LastJSONLD == "" {
 		return "", fmt.Errorf("no schema.org data for %q yet - it may not be tracked, or hasn't been crawled yet", req.URL)
 	}
-	// Re-run sanitizeJSONLD here rather than trusting that every write
-	// path already did - this is the only action an external caller's
-	// browser/CMS ever embeds directly into a <script> tag, so the
-	// break-out protection sanitizeJSONLD's own doc comment describes
-	// must hold regardless of how LastJSONLD was written.
+	// Re-run sanitizeJSONLD here rather than trusting every write path
+	// already did - this result ends up embedded directly into a
+	// <script> tag, so the break-out protection must always hold.
 	sanitized, err := sanitizeJSONLD(page.LastJSONLD)
 	if err != nil {
 		return "", fmt.Errorf("stored schema.org data for %q is not valid JSON: %w", req.URL, err)

@@ -5,11 +5,9 @@ import (
 	"fmt"
 )
 
-// validationResult holds the issues validateJSONLD found, classified
-// the same way udg_ai_structureddata's SchemaValidatorService does:
-// Errors for a type/property that doesn't exist in the vocabulary at
-// all, Warnings for a known property used on the wrong type or with a
-// value of the wrong range.
+// validationResult holds validateJSONLD's issues, classified like
+// udg_ai_structureddata: Errors for a missing type/property, Warnings
+// for a known property used on the wrong type or range.
 type validationResult struct {
 	Errors   []string
 	Warnings []string
@@ -19,12 +17,9 @@ func (r validationResult) hasIssues() bool {
 	return len(r.Errors) > 0 || len(r.Warnings) > 0
 }
 
-// validateJSONLD checks raw (already known to be well-formed JSON - see
-// sanitizeJSONLD) against vocab. Supports both a single JSON-LD node
-// and a top-level "@graph" array of nodes; within a "@graph", a
-// property value shaped like {"@id": "..."} is resolved against the
-// other nodes' declared types instead of being skipped as an opaque,
-// unverifiable pointer.
+// validateJSONLD checks raw against vocab - a single JSON-LD node or a
+// top-level "@graph" array; within a graph, {"@id": "..."} values
+// resolve against other nodes' declared types instead of being skipped.
 func validateJSONLD(vocab *vocabulary, raw string) validationResult {
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {

@@ -37,8 +37,7 @@ func (plugin *schemaOrgPlugin) Describe() (pluginsdk.Manifest, error) {
 		Version: pluginsdk.Version,
 		// No ReadScopes/WriteScopes at install time - every domain's
 		// scope is granted individually, after the fact, via the admin's
-		// generic "grant additional read/write scope" action once a
-		// domain is created (see memory/project_schemaorg_generator_idea.md).
+		// generic "grant additional read/write scope" action.
 		SupportedActions: []string{
 			actionCrawl, actionListDomains, actionAddDomain, actionUpdateDomain, actionDeleteDomain, actionDiscoverPages,
 			actionListCrawlRuns, actionGetCrawlDetail, actionGetSchema, actionListPages,

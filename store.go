@@ -9,12 +9,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	_ "modernc.org/sqlite" // pure-Go driver: no CGO, same cross-compile constraint as the host (see internal/store/store.go)
+	_ "modernc.org/sqlite" // pure-Go driver: no CGO, same cross-compile constraint as the host
 )
 
-// domain is one customer site this plugin manages - see
-// memory/project_schemaorg_generator_idea.md's "one domain = one
-// OwnMemory scope" decision.
+// domain is one customer site this plugin manages - one domain always
+// maps to exactly one OwnMemory scope.
 type domain struct {
 	ID               string
 	Name             string
@@ -22,47 +21,26 @@ type domain struct {
 	AIProfileID      string
 	FirmenwissenText string
 	ReadFromScope    bool
-	// SitemapURL/ManualURLs are discover_pages' two candidate-URL
-	// sources - SitemapURL is itself a newline-separated list of one or
-	// more sitemap.xml URLs (fetched+parsed, e.g. separate per-language
-	// sitemaps), ManualURLs a newline-separated list typed by the admin -
-	// stored on the domain rather than re-asked on every discovery, so
-	// the "Domain hinzufügen" action and the checklist block's
-	// discover_pages call never duplicate input. All may be set;
-	// discover_pages just unions whatever candidates any source yields.
-	// See memory/project_schemaorg_generator_idea.md.
+	// SitemapURL/ManualURLs: discover_pages' two candidate-URL sources,
+	// each newline-separated (one or more sitemaps; admin-typed URLs).
+	// discover_pages unions whatever candidates either source yields.
 	SitemapURL string
 	ManualURLs string
-	// AutoApprovePages/ExcludePatterns let an admin opt a domain out of
-	// discover_pages' manual-checklist-only default - needed for large
-	// sites (many editors, tens of thousands of pages) where reviewing
-	// every newly appeared sitemap page by hand doesn't scale. See
-	// memory/project_schemaorg_generator_idea.md for why manual-only is
-	// still the default (unwanted legal/internal pages, uncontrolled AI
-	// worker cost). ExcludePatterns is newline-separated, each line a
-	// case-insensitive substring matched against the URL - only consulted
-	// on the automatic path, never hides a candidate from the manual
-	// checklist.
+	// AutoApprovePages skips discover_pages' manual checklist for large
+	// sites; ExcludePatterns (newline-separated substrings) only applies
+	// on that automatic path, never hiding anything from manual review.
 	AutoApprovePages bool
 	ExcludePatterns  string
-	// LastAutoApprovedAt gates how often autoApproveDomainPages actually
-	// re-fetches this domain's sitemap(s) - without it, a recurring crawl
-	// schedule would re-download and re-parse every configured sitemap
-	// (plus a full domain_pages scan) on every single tick forever, even
-	// when nothing changed. Set after every attempt, success or failure,
-	// so a broken/unreachable sitemap is retried at the same paced
-	// interval too, not hammered every tick.
+	// LastAutoApprovedAt paces how often autoApproveDomainPages re-fetches
+	// this domain's sitemap(s) - without it, every crawl tick would
+	// re-download and re-parse every sitemap, even when nothing changed.
 	LastAutoApprovedAt sql.NullTime
 	CreatedAt          time.Time
 }
 
 // domainPage is one URL tracked under a domain - ContentHash/LastJSONLD
-// are empty until the first crawl run actually processes it.
-// ValidationErrors/ValidationWarnings are validateJSONLD's output for
-// LastJSONLD (newline-separated, matching udg_ai_structureddata's own
-// storage convention) - set even when LastJSONLD came from the one
-// allowed correction attempt and still has issues, so the admin's
-// crawl-log detail view can surface them.
+// stay empty until first crawled. ValidationErrors/Warnings are
+// validateJSONLD's output, kept even after a correction attempt.
 type domainPage struct {
 	ID                 string
 	DomainID           string
@@ -147,8 +125,7 @@ func openStore(path string) (*pluginStore, error) {
 		db.Close()
 		return nil, fmt.Errorf("create schema: %w", err)
 	}
-	// Migration for domain_pages rows created before created_at existed -
-	// same ignore-duplicate-column convention as internal/store/store.go.
+	// Migration for domain_pages rows created before created_at existed.
 	if _, err := db.Exec(`ALTER TABLE domain_pages ADD COLUMN created_at TEXT NOT NULL DEFAULT ''`); err != nil &&
 		!strings.Contains(err.Error(), "duplicate column") {
 		db.Close()
@@ -271,11 +248,8 @@ func scanDomain(row rowScanner) (domain, error) {
 }
 
 // AddDomainPages inserts one domain_pages row per url not already
-// tracked for domainID - the discover_pages checklist's confirm step,
-// idempotent so confirming the same selection twice is harmless.
-// UpdateDomain overwrites every editable field (everything but Scope,
-// see pluginsdk.Block.EditParameterSchema's doc comment on why Scope
-// stays fixed after creation) for an existing domain.
+// tracked for domainID - idempotent, confirming the same selection twice
+// is harmless. UpdateDomain overwrites every field but Scope.
 func (store *pluginStore) UpdateDomain(ctx context.Context, id, name, aiProfileID, firmenwissenText string, readFromScope bool, sitemapURL, manualURLs string, autoApprovePages bool, excludePatterns string) error {
 	result, err := store.db.ExecContext(ctx,
 		`UPDATE domains SET name = ?, ai_profile_id = ?, firmenwissen_text = ?, read_from_scope = ?, sitemap_url = ?, manual_urls = ?, auto_approve_pages = ?, exclude_patterns = ? WHERE id = ?`,
@@ -290,9 +264,8 @@ func (store *pluginStore) UpdateDomain(ctx context.Context, id, name, aiProfileI
 }
 
 // DeleteDomain removes a domain and every page tracked under it - crawl
-// run history is deliberately left alone (same "logs stay" convention as
-// the rest of OwnMemory), even though its domain_id no longer resolves to
-// anything afterwards.
+// run history is deliberately left alone, even though its domain_id no
+// longer resolves to anything afterwards.
 func (store *pluginStore) DeleteDomain(ctx context.Context, id string) error {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -343,14 +316,7 @@ func (store *pluginStore) ListDomainPages(ctx context.Context, domainID string) 
 
 // ListPagesDueForCrawl returns up to limit pages across every domain
 // whose last_crawled_at is before cutoff (or never set), stalest first -
-// executeCrawl's chunking query, see defaultCrawlBatchSize's doc comment
-// for why this is global rather than per-domain. The cutoff (executeCrawl
-// passes its own start time) is what makes repeated calls within one
-// invocation actually drain the queue instead of looping forever: once a
-// page is touched, its last_crawled_at moves to "now" (after cutoff), so
-// it stops qualifying as due for the rest of this run, even if it's still
-// the single stalest row in the table and would otherwise be returned
-// again as a LIMIT filler once every genuinely-due row is gone.
+// a touched page moves past cutoff, so calls actually drain the queue.
 func (store *pluginStore) ListPagesDueForCrawl(ctx context.Context, limit int, cutoff time.Time) ([]domainPage, error) {
 	rows, err := store.db.QueryContext(ctx,
 		`SELECT `+domainPageColumns+` FROM domain_pages WHERE last_crawled_at IS NULL OR last_crawled_at < ? ORDER BY last_crawled_at ASC LIMIT ?`,
@@ -413,10 +379,8 @@ func scanDomainPage(row rowScanner) (domainPage, error) {
 	return page, nil
 }
 
-// UpdateDomainPageResult stores a page's freshly generated JSON-LD
-// (plus the validateJSONLD issues found for it, if any - see
-// domainPage.ValidationErrors' doc comment) after a successful crawl of
-// a changed page.
+// UpdateDomainPageResult stores a page's freshly generated JSON-LD, plus
+// any validateJSONLD issues found for it, after a successful crawl.
 func (store *pluginStore) UpdateDomainPageResult(ctx context.Context, pageID, contentHash, jsonLD, validationErrors, validationWarnings string, crawledAt time.Time) error {
 	_, err := store.db.ExecContext(ctx,
 		`UPDATE domain_pages SET content_hash = ?, last_jsonld = ?, validation_errors = ?, validation_warnings = ?, last_crawled_at = ? WHERE id = ?`,
@@ -438,10 +402,9 @@ func (store *pluginStore) TouchDomainPageCrawled(ctx context.Context, pageID str
 	return nil
 }
 
-// TouchDomainAutoApproved records that autoApproveDomainPages just attempted
-// this domain, success or failure - paces how often the (comparatively
-// expensive, see domain.LastAutoApprovedAt's doc comment) sitemap re-fetch
-// happens, same purpose as TouchDomainPageCrawled above for individual pages.
+// TouchDomainAutoApproved records that autoApproveDomainPages just
+// attempted this domain, success or failure - paces the sitemap re-fetch
+// the same way TouchDomainPageCrawled paces individual pages.
 func (store *pluginStore) TouchDomainAutoApproved(ctx context.Context, domainID string, at time.Time) error {
 	_, err := store.db.ExecContext(ctx,
 		`UPDATE domains SET last_auto_approved_at = ? WHERE id = ?`, at.Format(time.RFC3339), domainID)
