@@ -43,8 +43,8 @@ github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec/go.mod h1:qq
 github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=
 github.com/stretchr/testify v1.7.2 h1:4jaiDzPyXQvSd7D0EjG45355tLlV3VOECpq10pLC+8s=
 github.com/stretchr/testify v1.7.2/go.mod h1:R6va5+xMeoiuVRoj+gSkQ7d3FALtqAAGI1FQKckRals=
-gitlab.fimserver.com/ownmemory-sdk/sdk v0.1.0 h1:WwUduYCXBT9T0f6Ktc+RA7WcQsHLJjV1FkAqFcoku3o=
-gitlab.fimserver.com/ownmemory-sdk/sdk v0.1.0/go.mod h1:8RX0j7uXW2yDlFw4AA/GDBrkO36BYLI1Haf0Rfe96Gg=
+gitlab.fimserver.com/ownmemory-sdk/sdk v0.1.2 h1:swPo8VLWwnaXtQjg9tg/rSKv4GUpAYEYWoCyjdc1E7E=
+gitlab.fimserver.com/ownmemory-sdk/sdk v0.1.2/go.mod h1:8RX0j7uXW2yDlFw4AA/GDBrkO36BYLI1Haf0Rfe96Gg=
 golang.org/x/mod v0.43.0 h1:MFuq5J6s35W9D3IjkwyWc9vHh0nENOrt5K8Iof4ofmg=
 golang.org/x/mod v0.43.0/go.mod h1:4ec1JnuyBz5+FIVhg86UsA39YG8BpnrZdJYSNHmGzHY=
 golang.org/x/net v0.65.0 h1:NiZK95UyWpPSIeZVsl5H2z+a8qIkbdgqW0FklA2Bpmw=

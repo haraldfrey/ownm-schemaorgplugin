@@ -14,10 +14,9 @@ import (
 	"gitlab.fimserver.com/ownmemory-sdk/sdk/urlsafety"
 )
 
-// fakeHostCallback is a minimal pluginsdk.HostCallback for tests that
-// don't exercise the real gRPC wiring - only CallAIWorker/ReadMemory are
-// used by this plugin's Execute path, so WriteMemory/PublishEvent just
-// fail loudly if a test ever calls them unexpectedly.
+// fakeHostCallback is a minimal pluginsdk.HostCallback for tests - only
+// CallAIWorker/ReadMemory matter here, WriteMemory/PublishEvent are
+// no-ops since this plugin's Execute path never calls them.
 type fakeHostCallback struct {
 	aiResponse string
 	aiErr      error
@@ -50,9 +49,8 @@ func newTestStore(t *testing.T) *pluginStore {
 
 func TestDiscoverCandidateURLs_SitemapAndManualUnionDeduped(t *testing.T) {
 	urlsafety.AllowLoopbackForTesting(t)
-	// <loc> entries must share the sitemap URL's own host (see
-	// urlsafety.SameRegistrableDomain) - use the real test server's
-	// address instead of a fake domain unrelated to where it's served from.
+	// <loc> entries must share the sitemap URL's own host, so use the
+	// real test server's address, not an unrelated fake domain.
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/xml")
@@ -86,17 +84,13 @@ func TestDiscoverCandidateURLs_SitemapAndManualUnionDeduped(t *testing.T) {
 	}
 }
 
-// TestDiscoverCandidateURLs_MultipleSitemapsUnioned pins the fix for a
-// real complaint: a site with separate per-language sitemaps (e.g. a
-// German and an English one) must not require swapping the domain's
-// stored sitemap_url back and forth - both can be listed, one per
-// line, and discover_pages unions pages from all of them in one go.
+// TestDiscoverCandidateURLs_MultipleSitemapsUnioned verifies a site with
+// separate per-language sitemaps can list both, one per line, and
+// discover_pages unions pages from all of them in one go.
 func TestDiscoverCandidateURLs_MultipleSitemapsUnioned(t *testing.T) {
 	urlsafety.AllowLoopbackForTesting(t)
-	// Each sitemap's <loc> entries must share that sitemap's own host
-	// (see urlsafety.SameRegistrableDomain) - a real per-language site
-	// would serve both sitemaps and both languages from the same
-	// domain, which these two separate test servers stand in for.
+	// Each sitemap's <loc> entries must share that sitemap's own host -
+	// these two test servers stand in for one real per-language domain.
 	var serverDE *httptest.Server
 	serverDE = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/xml")
@@ -168,10 +162,8 @@ func TestCrawlPage_UnchangedContentSkipsAIWorker(t *testing.T) {
 		t.Fatalf("loadVocabulary: %v", err)
 	}
 	plugin := &schemaOrgPlugin{store: store, vocab: vocab}
-	// A valid JSON-LD object (schema.org type + property both exist and
-	// are used correctly) so this test exercises the unchanged-content
-	// skip, not the separate correction-loop behavior covered by
-	// TestCrawlPage_CorrectionLoop below.
+	// A valid JSON-LD object, so this test exercises the unchanged-content
+	// skip, not the correction loop covered by TestCrawlPage_CorrectionLoop.
 	host := &fakeHostCallback{aiResponse: `{"@type":"WebPage","name":"Example"}`}
 
 	// First crawl: page has no stored hash yet, so it's "changed" and
@@ -289,14 +281,9 @@ func (h *sequencedAIHost) CallAIWorker(ctx context.Context, profileID, systemPro
 	return response, nil
 }
 
-// TestExecuteCrawl_DrainsWholeQueueAcrossDomainsInOneCall pins the fix
-// for a real production complaint: a fixed batch_size must NOT cap how
-// many pages one "crawl" call processes in total (that made an initial
-// crawl of a modest-sized site take as many days as pages/batch_size,
-// since the schedule only runs once a day) - it only bounds how many
-// pages one internal chunk/crawl_runs row covers. A single call with a
-// context that has plenty of time left must drain every currently due
-// page across every domain, chunk after chunk, like a queue worker.
+// TestExecuteCrawl_DrainsWholeQueueAcrossDomainsInOneCall verifies
+// batch_size only bounds one chunk, not total pages per call - given
+// enough time, one "crawl" call drains every due page, chunk by chunk.
 func TestExecuteCrawl_DrainsWholeQueueAcrossDomainsInOneCall(t *testing.T) {
 	urlsafety.AllowLoopbackForTesting(t)
 	store := newTestStore(t)
@@ -381,11 +368,8 @@ func TestExecuteCrawl_DrainsWholeQueueAcrossDomainsInOneCall(t *testing.T) {
 }
 
 // TestExecuteCrawl_RespectsMinRecrawlIntervalAcrossSeparateCalls verifies
-// the fix for repeated "Run now" clicks (or a tight cron interval)
-// re-fetching every page on every single call: a page crawled more
-// recently than minRecrawlInterval must not be selected again by a
-// brand-new executeCrawl call, even though a fresh call's cutoff always
-// starts from "now".
+// a recently-crawled page isn't selected again by a brand-new
+// executeCrawl call, even though its cutoff always starts from "now".
 func TestExecuteCrawl_RespectsMinRecrawlIntervalAcrossSeparateCalls(t *testing.T) {
 	urlsafety.AllowLoopbackForTesting(t)
 	store := newTestStore(t)
@@ -432,13 +416,9 @@ func TestExecuteCrawl_RespectsMinRecrawlIntervalAcrossSeparateCalls(t *testing.T
 	}
 }
 
-// TestExecuteCrawl_AutoApprovesOptedInDomainAndThenThrottles verifies the
-// executeCrawl-level wiring (not just autoApproveDomainPages in isolation,
-// already covered by TestAutoApproveDomainPages in discover_test.go): a
-// domain with AutoApprovePages set gets a brand-new candidate tracked
-// during a normal "crawl" call, and a second call shortly after does NOT
-// re-run discovery (autoApproveInterval) - a later manual_urls addition
-// must not appear until the interval has actually elapsed.
+// TestExecuteCrawl_AutoApprovesOptedInDomainAndThenThrottles verifies a
+// domain with AutoApprovePages gets a candidate tracked, but a second
+// call shortly after does NOT re-run discovery until the interval elapses.
 func TestExecuteCrawl_AutoApprovesOptedInDomainAndThenThrottles(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
@@ -491,10 +471,9 @@ func TestExecuteCrawl_AutoApprovesOptedInDomainAndThenThrottles(t *testing.T) {
 	}
 }
 
-// TestExecuteCrawl_AutoApproveFailureIsVisibleInCrawlLog verifies a failing
-// auto-approve attempt (here: an unreachable sitemap) is recorded as a
-// crawl_runs row an admin can see on the "Schema.org crawl log" page,
-// instead of being silently swallowed.
+// TestExecuteCrawl_AutoApproveFailureIsVisibleInCrawlLog verifies a
+// failing auto-approve attempt is recorded as a crawl_runs row, not
+// silently swallowed.
 func TestExecuteCrawl_AutoApproveFailureIsVisibleInCrawlLog(t *testing.T) {
 	urlsafety.AllowLoopbackForTesting(t)
 	store := newTestStore(t)
@@ -536,11 +515,9 @@ func TestExecuteCrawl_AutoApproveFailureIsVisibleInCrawlLog(t *testing.T) {
 	}
 }
 
-// TestExecuteCrawl_StopsBeforeDeadlineLeavingRestForNextCall verifies the
-// other half of the queue-draining fix: a context deadline too tight for
-// a second chunk must stop the loop after the first chunk instead of
-// risking DeadlineExceeded mid-chunk - the same real failure crawlPageTimeout
-// already guards against per-page, now guarded against per-chunk too.
+// TestExecuteCrawl_StopsBeforeDeadlineLeavingRestForNextCall verifies a
+// deadline too tight for a second chunk stops the loop after the first
+// chunk, instead of risking a mid-chunk DeadlineExceeded.
 func TestExecuteCrawl_StopsBeforeDeadlineLeavingRestForNextCall(t *testing.T) {
 	urlsafety.AllowLoopbackForTesting(t)
 	store := newTestStore(t)
@@ -595,11 +572,8 @@ func TestExecuteCrawl_StopsBeforeDeadlineLeavingRestForNextCall(t *testing.T) {
 }
 
 // TestCleanPageText_StripsNoiseTags verifies cleanPageText drops
-// script/nav/style content entirely but keeps the real visible text -
-// the fix for a code-review-adjacent finding that hashing/prompting on
-// raw HTML would flip the hash on every crawl due to tracking scripts
-// and nav chrome, defeating change detection (ported from reading a
-// comparable TYPO3 extension's approach).
+// script/nav/style content but keeps the visible text - otherwise the
+// hash would flip on every crawl due to tracking scripts and nav chrome.
 func TestCleanPageText_StripsNoiseTags(t *testing.T) {
 	html := `<html><head><style>.x{color:red}</style></head><body>
 		<nav>Home | About</nav>
@@ -618,12 +592,9 @@ func TestCleanPageText_StripsNoiseTags(t *testing.T) {
 	}
 }
 
-// TestSanitizeJSONLD_EscapesScriptBreakout verifies a stored JSON-LD
-// value that happens to contain a literal "</script>" substring can't
-// break out of a <script type="application/ld+json"> tag a CMS embeds
-// it in verbatim - the Go-native equivalent of udg_ai_structureddata's
-// hand-written "</" / "<!--" escaping, here via encoding/json's default
-// HTML-escaping on a parse-then-remarshal round trip.
+// TestSanitizeJSONLD_EscapesScriptBreakout verifies a JSON-LD value
+// containing a literal "</script>" can't break out of a <script> tag a
+// CMS embeds it in verbatim, via encoding/json's default HTML-escaping.
 func TestSanitizeJSONLD_EscapesScriptBreakout(t *testing.T) {
 	raw := `{"@type":"Article","description":"</script><script>alert(1)</script>"}`
 	got, err := sanitizeJSONLD(raw)
@@ -641,10 +612,8 @@ func TestSanitizeJSONLD_RejectsInvalidJSON(t *testing.T) {
 	}
 }
 
-// TestSanitizeJSONLD_StripsMarkdownFence covers a real production failure:
-// despite schemaOrgSystemPrompt explicitly asking for no markdown fences,
-// Anthropic Haiku wrapped its JSON-LD response in ```json ... ``` anyway,
-// making every page in the batch fail with "invalid character '`'".
+// TestSanitizeJSONLD_StripsMarkdownFence covers an AI backend wrapping
+// its JSON-LD response in ```json ... ``` despite being asked not to.
 func TestSanitizeJSONLD_StripsMarkdownFence(t *testing.T) {
 	for _, raw := range []string{
 		"```json\n{\"@type\":\"Article\"}\n```",

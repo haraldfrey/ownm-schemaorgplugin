@@ -1,3 +1,13 @@
 {
-  "description": "Tracks your website's pages, crawling them on a schedule, and generates Schema.org structured data (JSON-LD) for each one as its content changes. Your site or CMS fetches the generated markup and embeds it directly in the page, helping search engines understand your content better and enabling rich snippets in search results."
+  "description": "Tracks your website's pages, crawling them on a schedule, and generates Schema.org structured data (JSON-LD) for each one as its content changes. Your site or CMS fetches the generated markup and embeds it directly in the page, helping search engines understand your content better and enabling rich snippets in search results.",
+  "costType": "free",
+  "author": "Frey Imedien",
+  "license": "MIT",
+  "githubUrl": "https://github.com/haraldfrey/ownm-schemaorgplugin",
+  "price": "",
+  "documentationUrl": "",
+  "supportUrl": "",
+  "category": "",
+  "icon": "",
+  "requiredLicenseModules": ["jobs"]
 }

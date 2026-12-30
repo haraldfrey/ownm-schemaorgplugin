@@ -18,30 +18,21 @@ import (
 // an entire crawl/discovery run.
 const discoverHTTPTimeout = 15 * time.Second
 
-// crawlerHTTPClient is used by both this file's sitemap fetch and
-// crawl.go's page fetch - urlsafety.SafeTransport re-validates the
-// exact address at dial time, including across a redirect, which is
-// the real SSRF boundary for a URL discovered from a crawled site's own
-// (possibly compromised) sitemap. Shared instead of http.DefaultClient,
-// which must never be reconfigured process-wide.
+// crawlerHTTPClient is shared by the sitemap and page fetches -
+// urlsafety.SafeTransport re-validates the address at dial time,
+// including across redirects, the real SSRF boundary here.
 var crawlerHTTPClient = &http.Client{Transport: urlsafety.SafeTransport()}
 
-// sitemapURLSet mirrors just enough of the sitemap.xml schema
-// (https://www.sitemaps.org/protocol.html) to pull out <loc> values -
-// every other element (lastmod, changefreq, priority) is intentionally
-// ignored.
+// sitemapURLSet mirrors just enough of the sitemap.xml schema to pull
+// out <loc> values - every other element is intentionally ignored.
 type sitemapURLSet struct {
 	URLs []struct {
 		Loc string `xml:"loc"`
 	} `xml:"url"`
 }
 
-// discoverCandidateURLs unions both of a domain's configured discovery
-// sources - one or more sitemap fetch+parses (sitemapURLs is itself
-// newline-separated, e.g. separate per-language sitemaps) and a
-// newline-separated manual list - deduplicated, in the order each URL
-// was first seen. See memory/project_schemaorg_generator_idea.md for
-// why both are offered rather than forcing a choice.
+// discoverCandidateURLs unions a domain's sitemaps and manual URL list
+// (both newline-separated), deduplicated, first-seen order.
 func discoverCandidateURLs(ctx context.Context, sitemapURLs, manualURLs string) ([]string, error) {
 	seen := map[string]bool{}
 	var candidates []string
@@ -57,8 +48,7 @@ func discoverCandidateURLs(ctx context.Context, sitemapURLs, manualURLs string) 
 	for _, line := range strings.Split(manualURLs, "\n") {
 		line = strings.TrimSpace(line)
 		// Skip (not error out on) a manual entry pointing at a private/
-		// internal address - same guard as webhook/job target URLs, see
-		// internal/urlsafety - so one bad line doesn't block the rest of
+		// internal address, so one bad line doesn't block the rest of
 		// an admin's list.
 		if line != "" && urlsafety.RejectPrivateTarget(line) != nil {
 			continue
@@ -76,11 +66,9 @@ func discoverCandidateURLs(ctx context.Context, sitemapURLs, manualURLs string) 
 			return candidates, fmt.Errorf("fetch sitemap %q: %w", sitemapURL, err)
 		}
 		for _, loc := range locs {
-			// A sitemap's <loc> entries are third-party content (the
-			// crawled site's own sitemap.xml), not admin input - only
-			// accept ones that stay on the same registrable domain as
-			// the sitemap URL itself, and never one resolving to a
-			// private/internal address. See memory/project_security_review_2026_12.md.
+			// A sitemap's <loc> entries are third-party content - only
+			// accept ones on the same registrable domain, never one
+			// resolving to a private address.
 			if sameDomain, err := urlsafety.SameRegistrableDomain(loc, sitemapURL); err != nil || !sameDomain {
 				continue
 			}
@@ -126,12 +114,9 @@ func fetchSitemapLocs(ctx context.Context, sitemapURL string) ([]string, error) 
 	return locs, nil
 }
 
-// matchesExcludePattern reports whether url contains any non-empty line of
-// patterns (newline-separated) as a case-insensitive substring - deliberately
-// simple (no glob/regex) so an admin can write e.g. "/impressum" without
-// learning a pattern syntax. Only consulted by autoApproveDomainPages, never
-// by executeDiscoverPages' manual checklist - an admin reviewing candidates
-// by hand always sees everything, exclude patterns only skip the automatic path.
+// matchesExcludePattern reports whether url contains any non-empty line
+// of patterns (newline-separated) as a case-insensitive substring -
+// deliberately simple, no glob/regex syntax to learn.
 func matchesExcludePattern(url, patterns string) bool {
 	lowerURL := strings.ToLower(url)
 	for _, line := range strings.Split(patterns, "\n") {
@@ -146,14 +131,9 @@ func matchesExcludePattern(url, patterns string) bool {
 	return false
 }
 
-// autoApproveDomainPages is executeCrawl's opt-in replacement for the manual
-// discover_pages checklist (see memory/project_schemaorg_generator_idea.md) -
-// only called for a domain with AutoApprovePages set. It adds every
-// not-yet-tracked, non-excluded candidate straight to domain_pages; the AI
-// worker cost this could otherwise cause at scale is already bounded
-// elsewhere, by executeCrawl's existing chunked/time-budgeted queue drain -
-// a newly tracked page just becomes "due" like any other, nothing here calls
-// the AI worker directly.
+// autoApproveDomainPages is executeCrawl's opt-in replacement for the
+// manual discover_pages checklist - adds every not-yet-tracked,
+// non-excluded candidate straight to domain_pages.
 func (plugin *schemaOrgPlugin) autoApproveDomainPages(ctx context.Context, d domain) (int, error) {
 	candidates, err := discoverCandidateURLs(ctx, d.SitemapURL, d.ManualURLs)
 	if err != nil {
@@ -197,10 +177,8 @@ func (plugin *schemaOrgPlugin) executeDiscoverPages(ctx context.Context, payload
 		return "", fmt.Errorf("open this block from the domain list above (it needs to know which domain)")
 	}
 	// The checklist block's confirm step POSTs back to this same Action
-	// with "selected_ids" set, per pluginsdk.Block.Action's
-	// "checklist" doc comment (one Action serves both the candidate
-	// listing and the confirmed selection) - handle that here instead
-	// of re-listing candidates.
+	// with "selected_ids" set (one Action serves both the candidate
+	// listing and the confirmed selection) - handle that here instead.
 	if len(req.SelectedIDs) > 0 {
 		if err := plugin.store.AddDomainPages(ctx, req.ID, req.SelectedIDs); err != nil {
 			return "", err
