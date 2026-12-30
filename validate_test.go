@@ -4,12 +4,9 @@ import (
 	"testing"
 )
 
-// newFakeVocabulary builds a small, self-contained vocabulary for unit
-// tests that exercise validateJSONLD's logic in isolation, independent
-// of the real embedded schema.org data (which TestRealVocabulary_* below
-// covers separately). Keys/references use the canonical (bare, no
-// "schema:" prefix) form parseVocabulary itself normalizes to - see
-// canonicalID's doc comment.
+// newFakeVocabulary builds a small vocabulary for unit tests, independent
+// of the real embedded schema.org data. Keys use the canonical (bare)
+// form parseVocabulary itself normalizes to.
 func newFakeVocabulary() *vocabulary {
 	return &vocabulary{
 		types: map[string]*vocabType{
@@ -109,10 +106,8 @@ func TestValidateJSONLD_UnresolvableGraphReferenceIsNotAWarning(t *testing.T) {
 }
 
 // TestRealVocabulary_ParsesWithExpectedShape sanity-checks the embedded
-// schema.org vocabulary parses into roughly the expected number of
-// types/properties and that the Quantity-derived "primitive" rule
-// (see vocabulary.go's isPrimitiveType doc comment) actually holds
-// against the real data, not just the fake fixture above.
+// vocabulary parses into roughly the expected shape, and that the
+// Quantity-derived "primitive" rule holds against real data.
 func TestRealVocabulary_ParsesWithExpectedShape(t *testing.T) {
 	vocab, err := loadVocabulary()
 	if err != nil {

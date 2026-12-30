@@ -7,22 +7,16 @@ import (
 	"strings"
 )
 
-// schemaOrgVocabularyJSON is a point-in-time snapshot of the official
-// schema.org vocabulary (schemaorg-current-https.jsonld), bundled into
-// the binary via go:embed rather than fetched at runtime - the
-// vocabulary changes only a few times a year, and embedding avoids a
-// network dependency (plus cache-staleness handling) for something
-// this binary already needs at every validateJSONLD call. Re-fetch from
-// https://schema.org/version/latest/schemaorg-current-https.jsonld and
-// replace this file to pick up a newer release.
+// schemaOrgVocabularyJSON is a point-in-time snapshot of the schema.org
+// vocabulary, bundled via go:embed since it changes only a few times a
+// year. Re-fetch from https://schema.org/version/latest/schemaorg-current-https.jsonld.
 //
 //go:embed schemaorg-vocabulary.jsonld
 var schemaOrgVocabularyJSON []byte
 
-// vocabulary is the parsed subset of the schema.org vocabulary this
-// plugin's validator needs: every Class's parent types (rdfs:subClassOf)
-// and whether it's a primitive DataType, and every Property's declared
-// domain/range (schema:domainIncludes/schema:rangeIncludes).
+// vocabulary is the parsed subset of the schema.org vocabulary the
+// validator needs: each Class's parent types and DataType flag, and
+// each Property's declared domain/range.
 type vocabulary struct {
 	types      map[string]*vocabType
 	properties map[string]*vocabProperty
@@ -38,13 +32,9 @@ type vocabProperty struct {
 	RangeIncludes  []string
 }
 
-// vocabRawNode mirrors one @graph entry's fields exactly as schema.org
-// publishes them - see the fetched sample in this session for the exact
-// shape (confirmed against the live file, not guessed): "@type",
-// "rdfs:subClassOf", "schema:domainIncludes" and "schema:rangeIncludes"
-// each appear as either a single {"@id": "..."} object or a JSON array
-// of such objects, depending on cardinality, hence `any` here and
-// idRefs/stringOrArray below to normalize both forms.
+// vocabRawNode mirrors one @graph entry as schema.org publishes it -
+// "@type" and the rdfs/schema reference fields each appear as either a
+// single value or a JSON array, hence `any` here, normalized below.
 type vocabRawNode struct {
 	ID             string `json:"@id"`
 	Type           any    `json:"@type"`
@@ -63,13 +53,9 @@ func loadVocabulary() (*vocabulary, error) {
 	return parseVocabulary(schemaOrgVocabularyJSON)
 }
 
-// canonicalID strips the "schema:" prefix the vocabulary file's own
-// node IDs always use, so a type/property can be looked up regardless
-// of whether a parsed JSON-LD document wrote the compact bare form
-// ("Person", the common convention once "@context" is set to
-// "https://schema.org") or the fully-prefixed form ("schema:Person") -
-// both occur in practice, and comparing them inconsistently would make
-// the validator reject perfectly valid documents.
+// canonicalID strips the "schema:" prefix the vocabulary file always
+// uses, so lookups work for both the bare form ("Person") and the
+// prefixed form ("schema:Person") - both occur in practice.
 func canonicalID(id string) string {
 	return strings.TrimPrefix(id, "schema:")
 }
@@ -110,10 +96,8 @@ func parseVocabulary(data []byte) (*vocabulary, error) {
 		}
 	}
 	// query-input/result-input are action-template properties schema.org
-	// documents but never added to the RDF vocabulary itself (confirmed
-	// absent from the embedded file) - accept them as known anyway,
-	// mirroring udg_ai_structureddata's own special case for the same
-	// two properties.
+	// documents but never added to the RDF vocabulary - accept them anyway,
+	// mirroring udg_ai_structureddata's own special case.
 	for _, actionTemplateProperty := range []string{"query-input", "result-input"} {
 		if _, exists := vocab.properties[actionTemplateProperty]; !exists {
 			vocab.properties[actionTemplateProperty] = &vocabProperty{}
@@ -143,10 +127,8 @@ func stringOrArray(v any) []string {
 }
 
 // idRefs normalizes a JSON-LD field that may be either a single
-// {"@id": "..."} object or a JSON array of such objects (schema.org's
-// rdfs:subClassOf/domainIncludes/rangeIncludes fields all use both
-// forms depending on cardinality) into a flat slice of the referenced
-// IDs.
+// {"@id": "..."} object or a JSON array of such objects into a flat
+// slice of the referenced IDs.
 func idRefs(v any) []string {
 	switch val := v.(type) {
 	case map[string]any:
@@ -185,9 +167,7 @@ func (vocab *vocabulary) hasProperty(id string) (*vocabProperty, bool) {
 
 // ancestorIDs returns typeID itself plus every type reachable from it
 // via rdfs:subClassOf, breadth-first, visiting each type at most once -
-// the shared traversal isSubClassOf and isPrimitiveType below both
-// build on. typeID is canonicalized first so bare and "schema:"-prefixed
-// forms of the same type always agree.
+// the shared traversal isSubClassOf and isPrimitiveType both build on.
 func (vocab *vocabulary) ancestorIDs(typeID string) []string {
 	typeID = canonicalID(typeID)
 	visited := map[string]bool{typeID: true}
@@ -224,13 +204,8 @@ func (vocab *vocabulary) isSubClassOf(typeID, ancestorID string) bool {
 }
 
 // isPrimitiveType reports whether typeID is a schema:DataType itself or
-// descends from one via rdfs:subClassOf - true for Text/URL/Boolean/
-// Date/DateTime/Time/Number/Integer/Float, and, since schema:Quantity
-// is itself marked schema:DataType in the vocabulary, also for
-// Duration/Mass/Distance/Energy (udg_ai_structureddata hand-maintains
-// that last group as a special case; here it falls out of the
-// vocabulary data itself, so a future Quantity-derived type schema.org
-// adds is covered automatically).
+// descends from one - falls out of the vocabulary data itself (e.g.
+// Quantity-derived types), never a hardcoded list.
 func (vocab *vocabulary) isPrimitiveType(typeID string) bool {
 	for _, id := range vocab.ancestorIDs(typeID) {
 		if t, ok := vocab.types[id]; ok && t.IsDataType {

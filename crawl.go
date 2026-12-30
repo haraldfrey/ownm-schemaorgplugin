@@ -18,87 +18,48 @@ import (
 )
 
 // maxPageBodyBytes caps how much of a page's HTML this plugin reads and
-// sends to the AI worker - a customer page this large is almost
-// certainly not meant to be read as one document, and an unbounded read
-// would let one misbehaving site stall/balloon memory for the whole
-// crawl run.
+// sends to the AI worker - an unbounded read would let one misbehaving
+// site stall or balloon memory for the whole crawl run.
 const maxPageBodyBytes = 2 << 20 // 2 MiB
 
-// schemaOrgSystemPrompt is deliberately generic across page types
-// (article, product, local business, ...) rather than hardcoding one
-// schema.org type - the AI worker picks the fitting type itself from
-// the page content.
+// schemaOrgSystemPrompt is deliberately generic across page types -
+// the AI worker picks the fitting schema.org type from page content.
 const schemaOrgSystemPrompt = `You generate Schema.org structured data as a single JSON-LD object (a <script type="application/ld+json"> payload, without the surrounding <script> tag). Pick the most fitting Schema.org type(s) for the page content given. Use any "Firmenwissen" (company background) context given to fill in organization/author/publisher details the page itself doesn't state outright. Respond with ONLY the JSON-LD object - no markdown fences, no commentary.`
 
-// defaultCrawlBatchSize bounds how many pages one database round-trip
-// pulls and processes before executeCrawl checks the remaining time
-// budget and pulls the next chunk - it does NOT cap how many pages one
-// "crawl" call processes in total. executeCrawl drains every currently
-// due page (like a queue worker processing jobs back-to-back, not one
-// chunk per scheduled tick), chunking only so a single huge domain
-// doesn't hold one database query/crawl_runs row for its entire,
-// possibly very long, crawl. See memory/project_schemaorg_generator_idea.md.
+// defaultCrawlBatchSize bounds pages per round-trip, not total pages per
+// "crawl" call - executeCrawl drains the whole queue chunk by chunk.
 const defaultCrawlBatchSize = 15
 
-// crawlDeadlineMargin is how much of the job's remaining time budget
-// executeCrawl insists on having left before starting another chunk -
-// below this, it stops and leaves the rest for the next scheduled run,
-// rather than risk getting killed mid-chunk by the job's own deadline
-// (DeadlineExceeded/Canceled, the exact production failure that
-// crawlPageTimeout and this chunking already guard against per-page).
+// crawlDeadlineMargin is how much time budget executeCrawl insists on
+// before starting another chunk, rather than risk getting killed
+// mid-chunk by the job's own deadline.
 const crawlDeadlineMargin = 2 * crawlPageTimeout
 
-// crawlPageTimeout bounds one page's own fetch+AI-worker work,
-// independent of the overall job deadline passed down as ctx - without
-// this, a single slow/hung page (HTTP fetch is already bounded by
-// discoverHTTPTimeout, but the AI worker call isn't) can consume the
-// whole batch's remaining time budget, failing the entire job with
-// DeadlineExceeded/Canceled instead of just that one page.
+// crawlPageTimeout bounds one page's own fetch+AI-worker work - without
+// it, one slow/hung call could consume the whole batch's time budget.
 const crawlPageTimeout = 120 * time.Second
 
-// minRecrawlInterval is the floor below which a page is never
-// considered "due" again, regardless of how often "crawl" itself runs
-// (a tight cron interval, or repeated manual "Run now" clicks) - without
-// it, every invocation's cutoff is simply "now", and since any
-// previously-recorded last_crawled_at is always in the past relative to
-// that, every page looks due on every single run, re-fetching a
-// customer's entire site over HTTP every time even though crawlPage's
-// own content-hash check already skips the costly AI call for anything
-// unchanged. The one-click "Crawl again" button (crawlForceURL) is
-// exempt by design - it never calls ListPagesDueForCrawl at all.
+// minRecrawlInterval is the floor below which a page is never due again,
+// no matter how often "crawl" runs - without it every page would look
+// due on every run. The "Crawl again" button is exempt by design.
 const minRecrawlInterval = time.Hour
 
 // autoApproveInterval is the equivalent pacing floor for
-// autoApproveDomainPages (see domain.LastAutoApprovedAt's doc comment) -
-// kept as its own constant rather than reusing minRecrawlInterval, since
-// the two gate conceptually different things (page re-crawl cadence vs.
-// sitemap re-discovery cadence) that may need to diverge later even
-// though they currently share the same value.
+// autoApproveDomainPages - its own constant since the two may need to
+// diverge later, even though they share a value today.
 const autoApproveInterval = time.Hour
 
-// crawlPayload is "crawl"'s own optional PayloadJSON shape - a job (or
-// any other caller) may override the batch size; "" or batch_size <= 0
-// keeps defaultCrawlBatchSize. RowActionValue is set instead, never
-// together with BatchSize, when this call comes from the "Schema.org
-// pages" list's per-row "Crawl again" button (pluginsdk.Block's
-// ActionField/ActionButtonAction) - its key name is the host's generic
-// row-action contract, not schemaorgplugin-specific.
+// crawlPayload is "crawl"'s own optional PayloadJSON shape - a caller
+// may override the batch size. RowActionValue is set instead, never
+// together with BatchSize, for the per-row "Crawl again" button.
 type crawlPayload struct {
 	BatchSize      int    `json:"batch_size"`
 	RowActionValue string `json:"row_action_value"`
 }
 
-// executeCrawl is the "crawl" action's Execute implementation - run by
-// the one scheduled internal/jobs entry an admin sets up, or by "Run
-// now". It drains every currently due page across every domain
-// (ListPagesDueForCrawl, stalest first), one chunk of up to batchSize at
-// a time, continuing chunk after chunk like a queue worker until either
-// the queue is empty or the job's own deadline is getting close - not
-// just one chunk per invocation (see defaultCrawlBatchSize's doc
-// comment: a fixed chunk count was never meant to cap total throughput,
-// only how much one database round-trip/crawl_runs row covers). One
-// broken page/domain never blocks the rest, same degrade-independently
-// principle as the admin's own per-block rendering.
+// executeCrawl drains every currently due page (stalest first), chunk by
+// chunk, until the queue is empty or the deadline nears. One broken
+// page/domain never blocks the rest.
 func (plugin *schemaOrgPlugin) executeCrawl(ctx context.Context, host pluginsdk.HostCallback, payloadJSON string) (string, error) {
 	batchSize := defaultCrawlBatchSize
 	if payloadJSON != "" {
@@ -113,10 +74,9 @@ func (plugin *schemaOrgPlugin) executeCrawl(ctx context.Context, host pluginsdk.
 		}
 	}
 
-	// Opt-in auto-approval (see memory/project_schemaorg_generator_idea.md)
-	// runs once per "crawl" call, before the due-queue drain below, so
-	// newly approved pages are immediately eligible this same run - never
-	// for the single-URL "Crawl again" path above, which already returned.
+	// Opt-in auto-approval runs once per "crawl" call, before the due-queue
+	// drain below, so newly approved pages are immediately eligible this
+	// same run - never for the single-URL "Crawl again" path above.
 	allDomains, err := plugin.store.ListDomains(ctx)
 	if err != nil {
 		return "", err
@@ -125,18 +85,14 @@ func (plugin *schemaOrgPlugin) executeCrawl(ctx context.Context, host pluginsdk.
 		if !d.AutoApprovePages {
 			continue
 		}
-		// autoApproveInterval paces the (comparatively expensive, one or
-		// more full sitemap HTTP fetches plus a domain_pages scan) re-check
-		// to once per interval, not once per crawl tick - see
-		// domain.LastAutoApprovedAt's doc comment.
+		// autoApproveInterval paces the (comparatively expensive) sitemap
+		// re-check to once per interval, not once per crawl tick.
 		if d.LastAutoApprovedAt.Valid && time.Since(d.LastAutoApprovedAt.Time) < autoApproveInterval {
 			continue
 		}
 		// Same budget check as the due-queue drain further down - without
-		// it, several AutoApprovePages domains' sitemap fetches could by
-		// themselves exhaust a job's whole time budget, leaving nothing
-		// for the actual page crawl this run. Stop and leave the rest
-		// (this domain included) for the next scheduled run.
+		// it, several domains' sitemap fetches could exhaust a job's whole
+		// time budget, leaving nothing for the actual page crawl.
 		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < crawlDeadlineMargin {
 			break
 		}
@@ -148,10 +104,8 @@ func (plugin *schemaOrgPlugin) executeCrawl(ctx context.Context, host pluginsdk.
 		}
 		switch {
 		case approveErr != nil:
-			// Recorded in the same crawl log an admin already checks for
-			// page-crawl failures - a silently-broken sitemap (the
-			// observability gap this feature could otherwise reintroduce)
-			// must be visible, not just swallowed.
+			// Recorded in the same crawl log as page-crawl failures - a
+			// silently-broken sitemap must be visible, not swallowed.
 			_ = plugin.store.CreateCrawlRun(ctx, crawlRun{
 				ID: uuid.NewString(), DomainID: d.ID, StartedAt: now, FinishedAt: now,
 				Status: "auto-approve failed: " + approveErr.Error(), DetailJSON: "[]",
@@ -164,13 +118,8 @@ func (plugin *schemaOrgPlugin) executeCrawl(ctx context.Context, host pluginsdk.
 		}
 	}
 
-	// cutoff does two jobs at once: within this one call, it makes
-	// repeated chunks actually drain the queue (ListPagesDueForCrawl
-	// excludes anything touched at or after call start, so a page this
-	// run just crawled can never come back as a LIMIT filler once every
-	// genuinely-due page is gone); across separate calls, subtracting
-	// minRecrawlInterval keeps a page recently crawled by an earlier
-	// call from immediately looking due again on this one too.
+	// cutoff lets repeated chunks drain the queue within this call, and
+	// minRecrawlInterval keeps a page from immediately looking due again.
 	cutoff := time.Now().UTC().Add(-minRecrawlInterval)
 
 	totalChecked, totalChanged := 0, 0
@@ -224,8 +173,7 @@ func (plugin *schemaOrgPlugin) executeCrawl(ctx context.Context, host pluginsdk.
 
 		// Checked after a chunk, not before the first one, so a job
 		// timeout shorter than crawlDeadlineMargin can still finish one
-		// chunk instead of draining the queue zero pages at a time -
-		// only a SECOND chunk risks getting killed mid-flight by it.
+		// chunk instead of draining zero pages at a time.
 		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < crawlDeadlineMargin {
 			break // not enough time left for another chunk - rest is for the next scheduled run
 		}
@@ -236,11 +184,9 @@ func (plugin *schemaOrgPlugin) executeCrawl(ctx context.Context, host pluginsdk.
 	return fmt.Sprintf("checked %d page(s) across %d domain(s), %d page(s) changed", totalChecked, len(domainsTouched), totalChanged), nil
 }
 
-// crawlForceURL is the "Schema.org pages" list's per-row "Crawl again"
-// button path - recrawls exactly this one URL right now, bypassing
-// ListPagesDueForCrawl's due-ness check entirely (unlike the normal
-// queue-drain path above, this always runs regardless of when the page
-// was last crawled).
+// crawlForceURL is the per-row "Crawl again" button path - recrawls
+// exactly this one URL right now, bypassing the due-ness check entirely
+// regardless of when the page was last crawled.
 func (plugin *schemaOrgPlugin) crawlForceURL(ctx context.Context, host pluginsdk.HostCallback, targetURL string) (string, error) {
 	domains, err := plugin.store.ListDomains(ctx)
 	if err != nil {
@@ -276,10 +222,8 @@ func (plugin *schemaOrgPlugin) crawlPageBatch(ctx context.Context, host pluginsd
 		detail := pageCrawlDetail{URL: page.URL, Changed: pageChanged, ValidationErrors: validation.Errors, ValidationWarnings: validation.Warnings}
 		if pageErr != nil {
 			detail.Error = pageErr.Error()
-			// Touch the page even on failure - ListPagesDueForCrawl sorts
-			// NULL last_crawled_at first, so a page that fails every time
-			// (dead link, misconfigured AI worker) would otherwise crowd
-			// out every other due page in every future batch forever.
+			// Touch the page even on failure - otherwise a page that fails
+			// every time would crowd out every other due page forever.
 			if touchErr := plugin.store.TouchDomainPageCrawled(ctx, page.ID, time.Now().UTC()); touchErr != nil {
 				detail.Error += fmt.Sprintf(" (also failed to record attempt: %v)", touchErr)
 			}
@@ -300,13 +244,8 @@ func (plugin *schemaOrgPlugin) crawlPageBatch(ctx context.Context, host pluginsd
 }
 
 // crawlPage fetches one page, compares its content hash, and - only on
-// a change - asks the AI worker to regenerate its JSON-LD, validates
-// the result against the schema.org vocabulary, and runs one bounded
-// correction attempt if validateJSONLD found issues. Returns
-// changed=false, a zero validationResult, err=nil for an unchanged page
-// (the common case once a domain has been crawled once) - validation
-// only re-runs when the page's content actually changed, same as the
-// AI call itself.
+// a change - regenerates and validates its JSON-LD via the AI worker,
+// with one bounded correction attempt.
 func (plugin *schemaOrgPlugin) crawlPage(ctx context.Context, host pluginsdk.HostCallback, d domain, page domainPage) (changed bool, result validationResult, err error) {
 	// Bounded independently of ctx (the overall job/batch deadline) - see
 	// crawlPageTimeout's doc comment.
@@ -355,18 +294,12 @@ func (plugin *schemaOrgPlugin) crawlPage(ctx context.Context, host pluginsdk.Hos
 	return true, validation, nil
 }
 
-// correctJSONLD runs exactly one correction attempt - mirrors
-// udg_ai_structureddata's own "never a loop" design: whatever the
-// single retry leaves (errors included) is returned as final, rather
-// than retried further. A correction call that itself fails (network
-// error, invalid JSON back) just falls back to the original
-// jsonLD/original, since one failed correction attempt is not a reason
-// to lose an otherwise-generated result.
+// correctJSONLD runs exactly one correction attempt, never a loop - a
+// failing correction call just falls back to the original jsonLD.
 func (plugin *schemaOrgPlugin) correctJSONLD(ctx context.Context, host pluginsdk.HostCallback, aiProfileID, jsonLD string, original validationResult) (string, validationResult) {
 	correctionPrompt := buildCorrectionPrompt(jsonLD, original)
-	// No system prompt - the correction template is self-contained and
-	// has no global/site prefix worth separating out, same reasoning as
-	// udg_ai_structureddata's buildCorrectionPrompt.
+	// No system prompt - the correction template is self-contained, no
+	// global/site prefix worth separating out.
 	corrected, err := host.CallAIWorker(ctx, aiProfileID, "", correctionPrompt)
 	if err != nil {
 		return jsonLD, original
@@ -394,16 +327,9 @@ func buildCorrectionPrompt(jsonLD string, result validationResult) string {
 	return b.String()
 }
 
-// sanitizeJSONLD validates that raw is well-formed JSON and re-encodes
-// it through encoding/json, which HTML-escapes "<", ">" and "&"
-// (\u003c, \u003e, \u0026) by default. This is the same protection
-// udg_ai_structureddata applies by hand-replacing "</" and "<!--"
-// before embedding JSON-LD inline in a <script> tag - a page value
-// that happened to contain a literal "</script>" could otherwise end
-// the script element early wherever a CMS embeds get_schema's result
-// verbatim. Reusing Go's standard encoder gets this for free, plus a
-// free validation that the AI worker actually returned parseable JSON
-// before it's ever stored.
+// sanitizeJSONLD validates raw is well-formed JSON and re-encodes it,
+// which HTML-escapes "<", ">" and "&" - so a literal "</script>" can't
+// end the script element early wherever a CMS embeds the result.
 func sanitizeJSONLD(raw string) (string, error) {
 	var parsed any
 	if err := json.Unmarshal([]byte(stripMarkdownFence(raw)), &parsed); err != nil {
@@ -417,11 +343,8 @@ func sanitizeJSONLD(raw string) (string, error) {
 }
 
 // prettyPrintJSONLD re-indents an already-sanitized JSON-LD value for the
-// admin's "View JSON-LD" modal - the stored value and get_schema's API
-// response stay compact (sanitizeJSONLD's canonical form); this is purely
-// a display convenience, so a stored value that somehow fails to parse
-// (shouldn't happen - it already passed sanitizeJSONLD once) falls back
-// to showing it verbatim rather than hiding it.
+// admin's "View JSON-LD" modal only - stored/API values stay compact.
+// A value that somehow fails to parse falls back to showing it verbatim.
 func prettyPrintJSONLD(stored string) string {
 	if stored == "" {
 		return ""
@@ -437,10 +360,8 @@ func prettyPrintJSONLD(stored string) string {
 	return string(indented)
 }
 
-// stripMarkdownFence removes a wrapping ```json / ``` code fence - despite
-// schemaOrgSystemPrompt explicitly asking for none, some AI backends
-// (observed with Anthropic Haiku) add one anyway. A no-op if raw isn't
-// fenced.
+// stripMarkdownFence removes a wrapping ```json / ``` code fence - some
+// AI backends add one despite being asked not to. No-op if unfenced.
 func stripMarkdownFence(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if !strings.HasPrefix(trimmed, "```") {
@@ -455,9 +376,8 @@ func stripMarkdownFence(raw string) string {
 }
 
 func fetchPageBody(ctx context.Context, url string) ([]byte, error) {
-	// Re-checked here, not only at discovery time (discover.go) - this
-	// runs on a recurring cron job, long after a page URL was first
-	// accepted, so a DNS answer that changes in between can't slip a
+	// Re-checked here, not only at discovery time - this runs long after
+	// a URL was first accepted, so a changed DNS answer can't slip a
 	// request through to a private/internal address.
 	if err := urlsafety.RejectPrivateTarget(url); err != nil {
 		return nil, fmt.Errorf("page url: %w", err)
@@ -479,15 +399,9 @@ func fetchPageBody(ctx context.Context, url string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, maxPageBodyBytes))
 }
 
-// buildSchemaOrgUserPrompt assembles the page content (already cleaned
-// by cleanPageText - plain text, not HTML) plus both of a domain's
-// independent, combinable "Firmenwissen" sources - the free text field
-// (always available) and, if enabled, the domain's own OwnMemory scope
-// (needs the admin to have granted this plugin read access to that
-// scope - see the admin's generic "grant scope" action; if it hasn't
-// been granted yet, ReadMemory below degrades to a normal per-page
-// error rather than failing differently from any other fetch error).
-// See memory/project_schemaorg_generator_idea.md.
+// buildSchemaOrgUserPrompt assembles the cleaned page text plus both of
+// a domain's combinable "Firmenwissen" sources - the free text field
+// and, if enabled, the domain's own OwnMemory scope.
 func buildSchemaOrgUserPrompt(ctx context.Context, host pluginsdk.HostCallback, d domain, url, pageText string) (string, error) {
 	prompt := fmt.Sprintf("Page URL: %s\n\nPage content:\n%s", url, pageText)
 	if d.FirmenwissenText != "" {

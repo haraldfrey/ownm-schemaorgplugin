@@ -6,11 +6,8 @@ import (
 	"testing"
 )
 
-// TestExecuteDiscoverPages_ConfirmSelectionAddsPages verifies the
-// checklist block's confirm step - a second call to the same
-// discover_pages action, now with "selected_ids" set, per
-// pluginsdk.Block.Action's "checklist" doc comment - actually adds
-// the selected pages, instead of just re-listing candidates.
+// TestExecuteDiscoverPages_ConfirmSelectionAddsPages verifies a second
+// call with "selected_ids" set actually adds the pages, not re-lists.
 func TestExecuteDiscoverPages_ConfirmSelectionAddsPages(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
@@ -66,9 +63,8 @@ func TestMatchesExcludePattern(t *testing.T) {
 }
 
 // TestAutoApproveDomainPages verifies the opt-in automatic path: a new
-// candidate gets tracked, an already-tracked one is skipped (no duplicate
-// insert), and one matching ExcludePatterns never gets auto-tracked even
-// though discoverCandidateURLs still returns it as a candidate.
+// candidate gets tracked, an already-tracked one is skipped, and one
+// matching ExcludePatterns never gets auto-tracked.
 func TestAutoApproveDomainPages(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
